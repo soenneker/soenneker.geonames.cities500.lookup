@@ -27,7 +27,7 @@ public sealed class GeonamesCities500Lookup : IGeonamesCities500Lookup
     private readonly IFileUtil _fileUtil;
     private readonly IResourcesPathUtil _resourcesPathUtil;
     private readonly AsyncInitializer _initializer;
-    private GeoNamesIndex? _index;
+    private volatile GeoNamesIndex? _index;
 
     public GeonamesCities500Lookup(IFileUtil fileUtil, IResourcesPathUtil resourcesPathUtil)
     {
@@ -85,7 +85,13 @@ public sealed class GeonamesCities500Lookup : IGeonamesCities500Lookup
             return _emptyList;
 
         GeoNamesIndex index = await GetIndex(cancellationToken).NoSync();
-        return index.ByStateNormalizedCity.GetValueOrDefault(BuildStateCityKey(stateCode, normalizedCity), _emptyList);
+        if (!index.ByNormalizedCity.TryGetValue(normalizedCity, out IReadOnlyList<GeoNamesRecord>? matches))
+            return _emptyList;
+
+        if (matches.Count == 1)
+            return matches[0].State == stateCode ? matches : _emptyList;
+
+        return index.ByStateNormalizedCity.TryGetValue(stateCode, out var cities) ? cities.GetValueOrDefault(normalizedCity, _emptyList) : _emptyList;
     }
 
     public async ValueTask<GeoNamesRecord?> GetBestByCityAndState(string city, string state,
@@ -129,10 +135,10 @@ public sealed class GeonamesCities500Lookup : IGeonamesCities500Lookup
     {
         string filePath = await GetDataFilePath(cancellationToken).NoSync();
 
-        var all = new List<GeoNamesRecord>();
-        var byNormalizedCity = new Dictionary<string, List<GeoNamesRecord>>(StringComparer.OrdinalIgnoreCase);
+        var all = new List<GeoNamesRecord>(22000);
+        var byNormalizedCity = new Dictionary<string, List<GeoNamesRecord>>(20000, StringComparer.OrdinalIgnoreCase);
         var byState = new Dictionary<string, List<GeoNamesRecord>>(StringComparer.OrdinalIgnoreCase);
-        var byStateNormalizedCity = new Dictionary<string, List<GeoNamesRecord>>(StringComparer.OrdinalIgnoreCase);
+        var byStateNormalizedCity = new Dictionary<string, Dictionary<string, List<GeoNamesRecord>>>(StringComparer.OrdinalIgnoreCase);
         var lineNumber = 0;
 
         await using FileStream fileStream = _fileUtil.OpenRead(filePath, log: false);
@@ -154,9 +160,11 @@ public sealed class GeonamesCities500Lookup : IGeonamesCities500Lookup
                     $"Unexpected GeoNames format at line {lineNumber}. Expected 4 tab-delimited columns: city, state, latitude, longitude.");
 
             string city = lineSpan[columns[0]].Trim().ToString();
-            string state = lineSpan[columns[1]].Trim().ToString();
-
-            if (city.Length == 0 || !TryNormalizeState(state, out string stateCode))
+            ReadOnlySpan<char> state = lineSpan[columns[1]].Trim();
+            if (city.Length == 0)
+                continue;
+            if (!_stateNames.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(state, out string? stateCode) &&
+                !TryNormalizeState(state.ToString(), out stateCode))
                 continue;
 
             if (!double.TryParse(lineSpan[columns[2]], NumberStyles.Float, CultureInfo.InvariantCulture, out double latitude) ||
@@ -174,11 +182,24 @@ public sealed class GeonamesCities500Lookup : IGeonamesCities500Lookup
             string normalizedCity = NormalizeCity(record.City);
             Add(byNormalizedCity, normalizedCity, record);
             Add(byState, record.State, record);
-            Add(byStateNormalizedCity, BuildStateCityKey(record.State, normalizedCity), record);
+        }
+
+        // Unique city names already identify their state. Only ambiguous names need a second index.
+        foreach ((string name, List<GeoNamesRecord> matches) in byNormalizedCity)
+        {
+            if (matches.Count == 1)
+                continue;
+
+            foreach (GeoNamesRecord record in matches)
+            {
+                if (!byStateNormalizedCity.TryGetValue(record.State, out var cities))
+                    byStateNormalizedCity.Add(record.State, cities = new Dictionary<string, List<GeoNamesRecord>>(StringComparer.OrdinalIgnoreCase));
+                Add(cities, name, record);
+            }
         }
 
         return new GeoNamesIndex(all.ToImmutableArray(), Freeze(byNormalizedCity), Freeze(byState),
-            Freeze(byStateNormalizedCity));
+            byStateNormalizedCity.ToFrozenDictionary(static pair => pair.Key, static pair => Freeze(pair.Value), StringComparer.OrdinalIgnoreCase));
     }
 
     private async ValueTask<string> GetDataFilePath(CancellationToken cancellationToken)
@@ -199,7 +220,7 @@ public sealed class GeonamesCities500Lookup : IGeonamesCities500Lookup
     {
         if (!dictionary.TryGetValue(key, out List<GeoNamesRecord>? entries))
         {
-            entries = [];
+            entries = new List<GeoNamesRecord>(1);
             dictionary[key] = entries;
         }
 
@@ -217,11 +238,6 @@ public sealed class GeonamesCities500Lookup : IGeonamesCities500Lookup
         }
 
         return result.ToFrozenDictionary(source.Comparer);
-    }
-
-    private static string BuildStateCityKey(string stateCode, string normalizedCity)
-    {
-        return $"{stateCode}\u001F{normalizedCity}";
     }
 
     private static bool TryNormalizeState(string state, out string stateCode)
@@ -285,9 +301,29 @@ public sealed class GeonamesCities500Lookup : IGeonamesCities500Lookup
         return builder?.ToString() ?? normalized;
     }
 
+    private static bool IsSimpleName(string value)
+    {
+        bool space = false;
+        foreach (char character in value)
+        {
+            if (char.IsAsciiLetterOrDigit(character))
+                space = false;
+            else if (!space && character == ' ')
+                space = true;
+            else
+                return false;
+        }
+        return true;
+    }
+
     private static string NormalizeText(string value)
     {
-        value = value.Trim().Normalize(NormalizationForm.FormD);
+        value = value.Trim();
+        // All index and alias comparisons ignore case. Plain ASCII names need no rewriting.
+        if (IsSimpleName(value))
+            return value;
+
+        value = value.Normalize(NormalizationForm.FormD);
         using var builder = new PooledStringBuilder(value.Length);
         var previousWasSpace = true;
 
@@ -398,5 +434,5 @@ public sealed class GeonamesCities500Lookup : IGeonamesCities500Lookup
         IReadOnlyCollection<GeoNamesRecord> All,
         FrozenDictionary<string, IReadOnlyList<GeoNamesRecord>> ByNormalizedCity,
         FrozenDictionary<string, IReadOnlyList<GeoNamesRecord>> ByState,
-        FrozenDictionary<string, IReadOnlyList<GeoNamesRecord>> ByStateNormalizedCity);
+        FrozenDictionary<string, FrozenDictionary<string, IReadOnlyList<GeoNamesRecord>>> ByStateNormalizedCity);
 }
