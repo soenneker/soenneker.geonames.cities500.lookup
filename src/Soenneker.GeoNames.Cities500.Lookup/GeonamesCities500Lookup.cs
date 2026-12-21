@@ -270,10 +270,26 @@ public sealed class GeonamesCities500Lookup : IGeonamesCities500Lookup
         if (normalized.Length == 0)
             return normalized;
 
+        int split = normalized.IndexOf(' ');
+        if (split < 0)
+            return _cityTokenAliases.TryGetValue(normalized, out string? alias) ? alias : normalized;
+
         FrozenDictionary<string, string>.AlternateLookup<ReadOnlySpan<char>> aliases =
             _cityTokenAliases.GetAlternateLookup<ReadOnlySpan<char>>();
-        StringBuilder? builder = null;
         ReadOnlySpan<char> span = normalized;
+        ReadOnlySpan<char> second = span[(split + 1)..];
+        if (!second.Contains(' '))
+        {
+            ReadOnlySpan<char> first = span[..split];
+            bool expandFirst = aliases.TryGetValue(first, out string? left);
+            bool expandSecond = aliases.TryGetValue(second, out string? right);
+            if (!expandFirst && !expandSecond)
+                return normalized;
+
+            return string.Concat(expandFirst ? left.AsSpan() : first, " ", expandSecond ? right.AsSpan() : second);
+        }
+
+        StringBuilder? builder = null;
         var start = 0;
 
         for (var i = 0; i <= span.Length; i++)
