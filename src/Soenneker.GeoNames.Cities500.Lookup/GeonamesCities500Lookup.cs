@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 using Soenneker.Utils.PooledStringBuilders;
 using System.Threading;
@@ -136,9 +137,9 @@ public sealed class GeonamesCities500Lookup : IGeonamesCities500Lookup
         string filePath = await GetDataFilePath(cancellationToken).NoSync();
 
         var all = new List<GeoNamesRecord>(22000);
-        var byNormalizedCity = new Dictionary<string, List<GeoNamesRecord>>(20000, StringComparer.OrdinalIgnoreCase);
-        var byState = new Dictionary<string, List<GeoNamesRecord>>(StringComparer.OrdinalIgnoreCase);
-        var byStateNormalizedCity = new Dictionary<string, Dictionary<string, List<GeoNamesRecord>>>(StringComparer.OrdinalIgnoreCase);
+        var byNormalizedCity = new Dictionary<string, IReadOnlyList<GeoNamesRecord>>(20000, StringComparer.OrdinalIgnoreCase);
+        var byState = new Dictionary<string, IReadOnlyList<GeoNamesRecord>>(StringComparer.OrdinalIgnoreCase);
+        var byStateNormalizedCity = new Dictionary<string, Dictionary<string, IReadOnlyList<GeoNamesRecord>>>(StringComparer.OrdinalIgnoreCase);
         var lineNumber = 0;
 
         await using FileStream fileStream = _fileUtil.OpenRead(filePath, log: false);
@@ -185,15 +186,16 @@ public sealed class GeonamesCities500Lookup : IGeonamesCities500Lookup
         }
 
         // Unique city names already identify their state. Only ambiguous names need a second index.
-        foreach ((string name, List<GeoNamesRecord> matches) in byNormalizedCity)
+        foreach ((string name, IReadOnlyList<GeoNamesRecord> matches) in byNormalizedCity)
         {
             if (matches.Count == 1)
                 continue;
 
-            foreach (GeoNamesRecord record in matches)
+            for (int i = 0; i < matches.Count; i++)
             {
+                GeoNamesRecord record = matches[i];
                 if (!byStateNormalizedCity.TryGetValue(record.State, out var cities))
-                    byStateNormalizedCity.Add(record.State, cities = new Dictionary<string, List<GeoNamesRecord>>(StringComparer.OrdinalIgnoreCase));
+                    byStateNormalizedCity.Add(record.State, cities = new Dictionary<string, IReadOnlyList<GeoNamesRecord>>(StringComparer.OrdinalIgnoreCase));
                 Add(cities, name, record);
             }
         }
@@ -216,28 +218,29 @@ public sealed class GeonamesCities500Lookup : IGeonamesCities500Lookup
 
     private const string ConstantsDataPackage = "Soenneker.GeoNames.Cities500.Data";
 
-    private static void Add(Dictionary<string, List<GeoNamesRecord>> dictionary, string key, GeoNamesRecord record)
+    private static void Add(Dictionary<string, IReadOnlyList<GeoNamesRecord>> dictionary, string key, GeoNamesRecord record)
     {
-        if (!dictionary.TryGetValue(key, out List<GeoNamesRecord>? entries))
-        {
-            entries = new List<GeoNamesRecord>(1);
-            dictionary[key] = entries;
-        }
+        ref IReadOnlyList<GeoNamesRecord>? entries = ref CollectionsMarshal.GetValueRefOrAddDefault(dictionary, key, out _);
 
-        entries.Add(record);
+        // Most names occur once. Allocate a mutable buffer only for repeated keys.
+        if (entries is null)
+            entries = [record];
+        else if (entries is List<GeoNamesRecord> list)
+            list.Add(record);
+        else
+            entries = new List<GeoNamesRecord>(2) { entries[0], record };
     }
 
     private static FrozenDictionary<string, IReadOnlyList<GeoNamesRecord>> Freeze(
-        Dictionary<string, List<GeoNamesRecord>> source)
+        Dictionary<string, IReadOnlyList<GeoNamesRecord>> source)
     {
-        var result = new Dictionary<string, IReadOnlyList<GeoNamesRecord>>(source.Count, source.Comparer);
-
-        foreach (KeyValuePair<string, List<GeoNamesRecord>> pair in source)
+        foreach ((string key, IReadOnlyList<GeoNamesRecord> entries) in source)
         {
-            result[pair.Key] = pair.Value.ToImmutableArray();
+            if (entries is List<GeoNamesRecord> list)
+                source[key] = list.ToImmutableArray();
         }
 
-        return result.ToFrozenDictionary(source.Comparer);
+        return source.ToFrozenDictionary(source.Comparer);
     }
 
     private static bool TryNormalizeState(string state, out string stateCode)
