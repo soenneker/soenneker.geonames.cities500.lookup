@@ -17,6 +17,16 @@ public sealed class GeonamesCities500LookupTests : HostedUnitTest
     }
 
     [Test]
+    public async ValueTask Multiple_aliases_match_the_expanded_city_name(CancellationToken cancellationToken)
+    {
+        var expanded = await _datasuiteutil.GetByCityAndState("North Fort Myers", "FL", cancellationToken);
+        var abbreviated = await _datasuiteutil.GetByCityAndState("N Ft Myers", "Florida", cancellationToken);
+
+        await Assert.That(expanded.Count).IsGreaterThan(0);
+        await Assert.That(expanded.SequenceEqual(abbreviated)).IsTrue();
+    }
+
+    [Test]
     public async ValueTask Gets_records_from_packaged_data(CancellationToken cancellationToken)
     {
         GeoNamesRecord? newYork = (await _datasuiteutil.GetByCityAndState("New York City", "NY", cancellationToken: cancellationToken)).FirstOrDefault();

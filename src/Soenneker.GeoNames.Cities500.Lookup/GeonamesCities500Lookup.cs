@@ -292,32 +292,28 @@ public sealed class GeonamesCities500Lookup : IGeonamesCities500Lookup
             return string.Concat(expandFirst ? left.AsSpan() : first, " ", expandSecond ? right.AsSpan() : second);
         }
 
-        StringBuilder? builder = null;
-        var start = 0;
-
-        for (var i = 0; i <= span.Length; i++)
+        using var builder = new PooledStringBuilder(stackalloc char[128]);
+        int copied = 0;
+        int start = 0;
+        while (start < span.Length)
         {
-            if (i != span.Length && span[i] != ' ')
-                continue;
-
-            ReadOnlySpan<char> token = span[start..i];
-            if (aliases.TryGetValue(token, out string? replacement))
+            int separator = span[start..].IndexOf(' ');
+            int end = separator < 0 ? span.Length : start + separator;
+            if (aliases.TryGetValue(span[start..end], out string? replacement))
             {
-                builder ??= new StringBuilder(normalized.Length + 8).Append(span[..start]);
+                builder.Append(span[copied..start]);
                 builder.Append(replacement);
-            }
-            else if (builder is not null)
-            {
-                builder.Append(token);
+                copied = end;
             }
 
-            if (builder is not null && i < span.Length)
-                builder.Append(' ');
-
-            start = i + 1;
+            start = end + 1;
         }
 
-        return builder?.ToString() ?? normalized;
+        if (copied == 0)
+            return normalized;
+
+        builder.Append(span[copied..]);
+        return builder.ToString();
     }
 
     private static bool IsSimpleName(string value)
