@@ -46,12 +46,12 @@
     </ItemGroup>
 
     <ItemGroup>
-        <PackageReference Include="Soenneker.Asyncs.Initializers" Version="11.0.166" />
+        <PackageReference Include="Soenneker.Asyncs.Initializers" Version="11.0.169" />
 <PackageReference Include="Soenneker.GeoNames.Cities500.Data" Version="11.0.224" />
-        <PackageReference Include="Soenneker.Utils.File" Version="11.0.2415" />
+        <PackageReference Include="Soenneker.Utils.File" Version="11.0.2416" />
         <PackageReference Include="Soenneker.Utils.Paths.Resources" Version="11.0.391" />
     </ItemGroup>
     <ItemGroup>
-        <PackageReference Include="Soenneker.Extensions.ValueTask" Version="11.0.143" />
+        <PackageReference Include="Soenneker.Extensions.ValueTask" Version="11.0.144" />
     </ItemGroup>
 </Project>
