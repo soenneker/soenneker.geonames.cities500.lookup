@@ -49,7 +49,7 @@
         <PackageReference Include="Soenneker.Asyncs.Initializers" Version="11.0.169" />
 <PackageReference Include="Soenneker.GeoNames.Cities500.Data" Version="11.0.231" />
         <PackageReference Include="Soenneker.Utils.File" Version="11.0.2420" />
-        <PackageReference Include="Soenneker.Utils.Paths.Resources" Version="11.0.394" />
+        <PackageReference Include="Soenneker.Utils.Paths.Resources" Version="11.0.395" />
     </ItemGroup>
     <ItemGroup>
         <PackageReference Include="Soenneker.Extensions.ValueTask" Version="11.0.144" />
